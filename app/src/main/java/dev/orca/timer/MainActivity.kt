@@ -217,7 +217,12 @@ class MainActivity : ComponentActivity() {
                     Text(if (original.isEmpty()) "保存当前方案" else "更新方案 · $original")
                 }
             }
+            "音频来源" -> Panel(panel,{ panel = "声音" }) {
+                val credits = remember { assets.open("credits.txt").bufferedReader().use { it.readText() } }
+                Text(credits)
+            }
             "声音" -> Panel(panel,::close) {
+                TextButton({ panel = "音频来源" }) { Text("倒数音频来源与许可") }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("声音提醒总开关", Modifier.weight(1f))
                     Switch(state.alert, { store.update(state.copy(alert = it)) })

@@ -1,0 +1,22 @@
+等待倒数音频来源
+
+滴声 · Kenney, Digital Audio, tone_1.ogg
+https://kenney.nl/assets/digital-audio
+镜像 https://github.com/Boyquotes/kenney-digital-audio-for-godot/tree/185a77e7c675341ad8d0805b3bbe4f20427c2481
+CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/
+截取单次提示音，转换为 PCM WAV。
+
+普通话 · Wei Gao, Vion Nicolas
+The Shtooka Project · Wikimedia Commons
+CC BY 2.0 France https://creativecommons.org/licenses/by/2.0/fr/
+逐条裁剪静音、调整电平和边缘淡入淡出，转换为 24 kHz 单声道 PCM WAV。九使用同音字“久”的发音。
+1 https://commons.wikimedia.org/wiki/File:Zh-yī.ogg
+2 https://commons.wikimedia.org/wiki/File:Zh-èr.ogg
+3 https://commons.wikimedia.org/wiki/File:Zh-sān.ogg
+4 https://commons.wikimedia.org/wiki/File:Zh-sì.ogg
+5 https://commons.wikimedia.org/wiki/File:Zh-wǔ.ogg
+6 https://commons.wikimedia.org/wiki/File:Zh-liù.ogg
+7 https://commons.wikimedia.org/wiki/File:Zh-qī.ogg
+8 https://commons.wikimedia.org/wiki/File:Zh-bā.ogg
+9 https://commons.wikimedia.org/wiki/File:Zh-jiǔ.ogg
+10 https://commons.wikimedia.org/wiki/File:Zh-shí.ogg

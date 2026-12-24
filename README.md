@@ -17,11 +17,11 @@
 
 macOS / Linux 用 bash gradlew testDebugUnitTest assembleDebug。JUnit 报告在 app/build/reports/tests/testDebugUnitTest/index.html。GitHub Actions 工作流成功时将提供 AndroidTimer-debug 压缩包。debug APK 用于测试，分发正式版需自行配置签名。
 
-## 2.2 首页与分段计时
+## 2.3 首页与分段计时
 
 选择正计时或倒计时，点首页数字修改首段时长。时、分、秒直接输入，清空只改草稿，关闭放弃修改。点分段可按段号切换，编辑时长、等待与提醒，最多 20 段。等待默认零，末段不等待。多段须逐段填写非零时长，末段结束时停止。运行显示 HH:mm:ss.SSS，等待显示剩余时间。暂停、继续、停止和取消同样适用于等待，历史总用时含等待、不含暂停。
 
-缩短段长时，超过段长的提醒会调整到最大值。不足一分钟不提供每分提醒，不足一小时不提供每小时提醒，旧方案中不适用的周期改为一次。等待倒数的滴声和中文读秒素材尚未取得，2.2 中对应选项不可用。正常完成时可另存本次方案，保存记录后历史显示关联名称。
+缩短段长时，超过段长的提醒会调整到最大值。不足一分钟不提供每分提醒，不足一小时不提供每小时提醒，旧方案中不适用的周期改为一次。等待达到 3、5 或 10 秒时，可选择相应的末尾秒数，使用内置滴声或普通话读秒。默认关闭，遵循声音总开关和闹钟音量。正常完成时可另存本次方案，保存记录后历史显示关联名称。
 
 每段可关闭提醒、响一次或每秒、每分、每小时重复。倒计时设置剩余时间，正计时设置已用时间。默认在目标时间响一次。例如 30 秒倒计时设置剩余 10 秒、每秒，首次在已过 20 秒时触发，直至归零。没有额外的结束铃，同一时间只触发一次。不限时正计时可指定首次提醒时间。后台可能受系统闹钟配额、休眠和通知限频影响，错过的重复提醒不逐条补播。
 
@@ -41,3 +41,26 @@ macOS / Linux 用 bash gradlew testDebugUnitTest assembleDebug。JUnit 报告在
 2. 设 10 秒倒计时，按 Home，等待通知后点击返回，检查显示为零并保存。重新打开应用核对记录和设置，删除后再次重开。
 3. 关闭提醒，重复倒计时，检查无通知。开启后分别测试默认音和本机音频，重启应用确认仍可读取。撤销通知、精确闹钟权限后检查提示并重新授权。
 4. 验证取消不保存，保存满 20 条不覆盖旧记录，删除后可继续保存。
+
+## 等待倒数音频来源
+
+滴声 · Kenney, Digital Audio, tone_1.ogg
+https://kenney.nl/assets/digital-audio
+镜像 https://github.com/Boyquotes/kenney-digital-audio-for-godot/tree/185a77e7c675341ad8d0805b3bbe4f20427c2481
+CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/
+截取单次提示音，转换为 PCM WAV。
+
+普通话 · Wei Gao, Vion Nicolas
+The Shtooka Project · Wikimedia Commons
+CC BY 2.0 France https://creativecommons.org/licenses/by/2.0/fr/
+逐条裁剪静音、调整电平和边缘淡入淡出，转换为 24 kHz 单声道 PCM WAV。九使用同音字“久”的发音。
+1 https://commons.wikimedia.org/wiki/File:Zh-yī.ogg
+2 https://commons.wikimedia.org/wiki/File:Zh-èr.ogg
+3 https://commons.wikimedia.org/wiki/File:Zh-sān.ogg
+4 https://commons.wikimedia.org/wiki/File:Zh-sì.ogg
+5 https://commons.wikimedia.org/wiki/File:Zh-wǔ.ogg
+6 https://commons.wikimedia.org/wiki/File:Zh-liù.ogg
+7 https://commons.wikimedia.org/wiki/File:Zh-qī.ogg
+8 https://commons.wikimedia.org/wiki/File:Zh-bā.ogg
+9 https://commons.wikimedia.org/wiki/File:Zh-jiǔ.ogg
+10 https://commons.wikimedia.org/wiki/File:Zh-shí.ogg

@@ -107,4 +107,18 @@ class TimerTest {
         assertNull(resumed.cancel().countAt(11800))
         assertEquals("session",t.settle(99999).plan.name)
     }
+
+    @Test fun countWindows() {
+        for (seconds in listOf(3,5,10)) {
+            var timer = Plan("series",true,listOf(
+                Step(2000,10000,Rule.OFF,countdown=seconds), Step(2000))).start(0)
+            val heard = mutableListOf<Int>()
+            for (now in 0L..14000L step 25) {
+                timer.countAt(now)?.let { heard.add(it) }
+                timer = timer.settle(now)
+                assertNull(timer.countAt(now))
+            }
+            assertEquals((seconds downTo 1).toList(),heard)
+        }
+    }
 }

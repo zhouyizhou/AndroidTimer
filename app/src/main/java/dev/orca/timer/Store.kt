@@ -124,9 +124,15 @@ class Store(private val ctx: Application) {
                 val current = state.timer
                 val at = elapsedRealtime()
                 if (player === it && current.phase == Phase.RUNNING && current.anchor == t.anchor &&
-                    current.elapsed(at) / 1000 == t.elapsed(now) / 1000) it.start()
+                    current.elapsed(at) / 1000 == t.elapsed(now) / 1000) {
+                    it.start()
+                    android.util.Log.d("TimerCue", "start $name $number lag=${current.elapsed(at) % 1000}")
+                }
             }
-            media.setOnCompletionListener { if (player === it) { player = null; it.release() } }
+            media.setOnCompletionListener {
+                android.util.Log.d("TimerCue", "complete $name $number")
+                if (player === it) { player = null; it.release() }
+            }
             media.prepareAsync()
         }.onFailure { media.release(); player = null; warning = "倒数声音不可用" }
     }
