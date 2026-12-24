@@ -21,10 +21,11 @@ data class State(
     val name: String,
     val rows: List<String>,
     val channel: String = "system",
-    val plans: List<Plan> = emptyList()
+    val plans: List<Plan> = emptyList(),
+    val result: Completion? = null
 )
 
-private fun Plan.json() = JSONObject().put("name",name).put("down",down)
+private fun Plan.json() = JSONObject().put("id",id).put("name",name).put("down",down)
     .put("steps", JSONArray(steps.map {
         JSONObject().put("length",it.length).put("gap",it.gap)
             .put("countdown",it.countdown).put("voice",it.voice)
@@ -39,7 +40,7 @@ private fun JSONObject.plan() = runCatching {
         Step(s.getLong("length"),s.optLong("gap"),Rule.valueOf(s.getString("rule")),
             if (s.isNull("threshold")) null else s.getLong("threshold"),s.optInt("countdown"),
             s.optBoolean("voice")).normalized(getBoolean("down"))
-    }).also { require(it.problem() == null) }
+    },optString("id")).also { require(it.problem() == null) }
 }.getOrNull()
 
 class TimerApp : Application() {
@@ -57,7 +58,8 @@ class Store(private val ctx: Application) {
     private val pending = PendingIntent.getBroadcast(ctx, 0, Intent(ctx, Reminder::class.java), PendingIntent.FLAG_IMMUTABLE)
     var state by mutableStateOf(read())
         private set
-    val draft = mutableStateOf(state.timer.plan)
+    val draft = mutableStateOf(state.result?.plan ?: state.timer.plan)
+    val editing = mutableStateOf<Plan?>(null)
     var warning by mutableStateOf("")
         private set
     fun exact() = Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()
@@ -75,18 +77,31 @@ class Store(private val ctx: Application) {
         } ?: legacy
         val plans = j.optJSONArray("plans") ?: JSONArray()
         val rows = j.getJSONArray("rows")
-        return State(if (j.optInt("boot") == boot || t.phase != Phase.RUNNING) t else t.cancel(),
+        val result = t.completion(System.currentTimeMillis()) ?: j.optJSONObject("result")?.plan()?.let {
+            Completion(it,j.optLong("finishedAt"),j.optBoolean("answered"))
+        }
+        return State(if (t.phase == Phase.FINISHED) t.cancel() else if (j.optInt("boot") == boot || t.phase != Phase.RUNNING) t else t.cancel(),
             j.getBoolean("alert"), j.getString("audio"), j.getString("name"),
             List(rows.length()) { rows.getString(it) }, j.optString("channel","system"),
-            (0 until plans.length()).mapNotNull { plans.optJSONObject(it)?.plan() })
+            (0 until plans.length()).mapNotNull { plans.optJSONObject(it)?.plan()?.let { plan ->
+                if (plan.id.isEmpty()) plan.asNew(plan.name) else plan
+            } }, result)
     }
 
-    fun update(next: State) {
+    fun update(input: State) {
+        val completed = input.timer.completion(System.currentTimeMillis())
+        val next = when {
+            completed != null -> input.copy(timer = input.timer.cancel(), result = completed)
+            input.timer.phase != Phase.IDLE -> input.copy(result = null)
+            else -> input
+        }
         val t = next.timer
         val data = JSONObject().put("boot", boot).put("down", t.down).put("target", t.target)
             .put("phase", t.phase.name).put("elapsed", t.accumulated).put("anchor",t.anchor)
             .put("notified",t.notified).put("alert",next.alert).put("audio",next.audio)
             .put("channel",next.channel).put("name",next.name).put("rows",JSONArray(next.rows))
+            .put("result",next.result?.plan?.json()).put("finishedAt",next.result?.date)
+            .put("answered",next.result?.prompted)
             .put("plans",JSONArray(next.plans.map { it.json() }))
             .put("prompted",t.prompted).put("plan",t.plan.json()).put("handled",t.handled)
         try {
@@ -165,7 +180,7 @@ class Store(private val ctx: Application) {
         if (settled === t) return
         update(state.copy(timer = settled))
         if (state.timer == settled && state.alert) t.countAt(now)?.let { count(t,now,it); return }
-        if (state.timer != settled || !state.alert || !allowed() || settled.handled == t.handled) return
+        if ((state.timer != settled && settled.phase != Phase.FINISHED) || !state.alert || !allowed() || settled.handled == t.handled) return
         val event = t.currentAlert(now) ?: return
         runCatching {
             val uri = if (state.audio.isBlank()) Settings.System.DEFAULT_NOTIFICATION_URI

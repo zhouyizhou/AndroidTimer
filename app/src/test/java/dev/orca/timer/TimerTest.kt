@@ -121,4 +121,31 @@ class TimerTest {
             assertEquals((seconds downTo 1).toList(),heard)
         }
     }
+
+    @Test fun completionOnlyOnNaturalFinish() {
+        for (plan in listOf(Plan("one",true,listOf(Step(1000))),
+            Plan("two",false,listOf(Step(1000,3000,countdown=3),Step(1000))))) {
+            val t = plan.start(100)
+            assertNull(t.stop(500).completion(0))
+            assertNull(t.cancel().completion(0))
+            val done = t.settle(100000)
+            val result = done.completion(123)!!
+            assertEquals(plan,result.plan)
+            assertFalse(result.prompted)
+            assertEquals(Phase.IDLE,done.cancel().phase)
+            assertEquals(123L,result.date)
+        }
+    }
+
+    @Test fun renameUsesStableIdentity() {
+        val a = Plan().asNew("A")
+        val b = a.asNew("B")
+        val plans = listOf(a,b)
+        val renamed = plans.replacePlan(a.copy(name="C"))
+        assertEquals(a.id,renamed.first().id)
+        assertEquals("A",plans.first().name)
+        assertEquals("C",renamed.first().name)
+        assertEquals(b,renamed.last())
+        assertTrue(runCatching { plans.replacePlan(a.copy(name="B")) }.isFailure)
+    }
 }

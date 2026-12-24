@@ -30,7 +30,7 @@ data class Step(val length: Long = 0, val gap: Long = 0, val rule: Rule = Rule.O
     fun trigger(down: Boolean) = threshold?.let { if (down) length - it else it } ?: length
 }
 
-data class Plan(val name: String = "", val down: Boolean = false, val steps: List<Step> = listOf(Step())) {
+data class Plan(val name: String = "", val down: Boolean = false, val steps: List<Step> = listOf(Step()), val id: String = "") {
     val total get() = steps.sumOf { it.length + it.gap }
     val finite get() = down || steps.size > 1
     fun problem(): String? {
@@ -163,3 +163,17 @@ fun List<String>.saveRecord(row: String): List<String> {
     require(size < 20)
     return listOf(row) + this
 }
+
+data class Completion(val plan: Plan, val date: Long, val prompted: Boolean = false)
+
+fun Timer.completion(date: Long): Completion? =
+    if (phase == Phase.FINISHED) Completion(plan,date,prompted) else null
+
+fun List<Plan>.replacePlan(plan: Plan): List<Plan> {
+    require(plan.id.isNotBlank() && plan.name.isNotBlank() && plan.problem() == null)
+    require(none { it.id != plan.id && it.name == plan.name })
+    require(any { it.id == plan.id })
+    return map { if (it.id == plan.id) plan else it }
+}
+
+fun Plan.asNew(name: String) = copy(name = name.trim(),id = java.util.UUID.randomUUID().toString())

@@ -76,7 +76,8 @@ class MainActivity : ComponentActivity() {
         }
         var panel by rememberSaveable { mutableStateOf("") }
         var newName by rememberSaveable { mutableStateOf("") }
-        var original by rememberSaveable { mutableStateOf("") }
+        var editing by store.editing
+        val result = state.result
         var selected by rememberSaveable { mutableIntStateOf(0) }
         fun start(plan: Plan) {
             draft = plan
@@ -114,6 +115,26 @@ class MainActivity : ComponentActivity() {
                     Text(if (problem == null) "开始" else if (draft.steps.size == 1 && first.length == 0L)
                         "设置时长" else "检查分段",fontSize = 18.sp)
                 }
+                TextButton({
+                    draft = Plan(down = draft.down)
+                    editing = null
+                    selected = 0
+                    newName = ""
+                }) { Text("清空计时") }
+                if (result != null) {
+                    val plan = result.plan
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("已完成 " + clock(plan.total),Modifier.weight(1f))
+                        TextButton({
+                            val date = SimpleDateFormat("MM-dd HH:mm",Locale.CHINA).format(Date(result.date))
+                            val mode = if (plan.down) "倒计时" else "正计时"
+                            val name = if (plan.name.isBlank()) "" else "[${plan.name}] "
+                            val row = "$date  $mode  $name" + clock(plan.total) + " / " + clock(plan.total)
+                            store.update(state.copy(result = null,rows = state.rows.saveRecord(row)))
+                        },enabled = state.rows.size < 20) { Text("保存记录") }
+                        TextButton({ store.update(state.copy(result = null)) }) { Text("忽略") }
+                    }
+                }
             } else {
                 Display(t, version)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -150,26 +171,27 @@ class MainActivity : ComponentActivity() {
             }
         }
         fun close() { panel = "" }
-        if (t.phase == Phase.FINISHED && !t.prompted) {
+        if (result != null && !result.prompted) {
             fun answer(save: Boolean) {
-                change(t.copy(prompted = true))
+                store.update(state.copy(result = result.copy(prompted = true)))
                 newName = ""
                 panel = if (save) "另存方案" else ""
             }
             AlertDialog(onDismissRequest = { answer(false) },title = { Text("保存本次计时方案？") },
                 confirmButton = { TextButton({ answer(true) }) { Text("保存") } },
                 dismissButton = { TextButton({ answer(false) }) { Text("不用") } })
+            return
         }
-        if (panel == "另存方案" && t.phase == Phase.FINISHED) Panel(panel,::close) {
+        if (panel == "另存方案" && result != null) Panel(panel,::close) {
             val name = newName.trim()
             val duplicate = state.plans.any { it.name == name }
             OutlinedTextField(newName,{ newName = it.take(48) },label = { Text("方案名称") },singleLine = true)
             if (duplicate) Text("名称已存在")
             Button({
-                val saved = t.plan.copy(name = name)
-                store.update(state.copy(timer = t.copy(plan = saved),plans = state.plans + saved))
+                val saved = result.plan.asNew(name)
+                val record = if (result.plan.name.isBlank()) result.copy(plan = saved) else result
+                store.update(state.copy(result = record,plans = state.plans + saved))
                 draft = saved
-                original = name
                 close()
             },enabled = name.isNotEmpty() && !duplicate) { Text("保存方案") }
         }
@@ -179,42 +201,62 @@ class MainActivity : ComponentActivity() {
             }
             "分段" -> Panel(panel,::close) {
                 Stages(draft,{ draft = it },selected,{ selected = it })
-                TextButton({ draft = Plan(down = draft.down); original = ""; selected = 0 }) { Text("新建单段") }
+                TextButton({ draft = Plan(down = draft.down); selected = 0 }) { Text("新建单段") }
             }
             "方案" -> Panel(panel,::close) {
                 state.plans.forEach { item ->
                     Text(item.name,style = MaterialTheme.typography.titleMedium)
                     Text((if (item.down) "倒计时" else "正计时") + " · ${item.steps.size} 段 · " + clock(item.total))
                     Row {
-                        Button({ original = item.name; start(item) }) { Text("开始") }
+                        Button({ start(item) }) { Text("开始") }
+                        TextButton({ draft = item; selected = 0; close() }) { Text("载入") }
                         TextButton({
-                            draft = item
-                            original = item.name
+                            editing = item
                             selected = 0
-                            panel = "分段"
+                            panel = "编辑方案"
                         }) { Text("编辑") }
                         TextButton({
                             store.update(state.copy(plans = state.plans - item))
-                            if (original == item.name) original = ""
+                            if (draft.id == item.id) draft = draft.copy(id = "",name = "")
                         }) { Text("删除") }
                     }
                     HorizontalDivider()
                 }
-                val named = draft.copy(name = draft.name.trim())
-                val conflict = state.plans.any { it.name == named.name && it.name != original }
-                OutlinedTextField(draft.name,{ draft = draft.copy(name = it.take(48)) },
-                    Modifier.fillMaxWidth(),label = { Text("当前方案名称") },singleLine = true)
+                var title by rememberSaveable { mutableStateOf("") }
+                val conflict = state.plans.any { it.name == title.trim() }
+                OutlinedTextField(title,{ title = it.take(48) },Modifier.fillMaxWidth(),
+                    label = { Text("新方案名称") },singleLine = true)
                 if (conflict) Text("名称已存在")
                 draft.problem()?.let { Text(it) }
                 Button({
-                    val list = state.plans.toMutableList()
-                    val index = list.indexOfFirst { it.name == original }
-                    if (index < 0) list.add(named) else list[index] = named
-                    store.update(state.copy(plans = list))
-                    original = named.name
+                    val saved = draft.asNew(title)
+                    store.update(state.copy(plans = state.plans + saved))
+                    draft = saved
                     close()
-                },enabled = named.name.isNotBlank() && !conflict && draft.problem() == null) {
-                    Text(if (original.isEmpty()) "保存当前方案" else "更新方案 · $original")
+                },enabled = title.isNotBlank() && !conflict && draft.problem() == null) { Text("保存为新方案") }
+            }
+            "编辑方案" -> editing?.let { work ->
+                fun leave() { editing = null; panel = "方案" }
+                Panel(panel,::leave) {
+                    val named = work.copy(name = work.name.trim())
+                    val conflict = state.plans.any { it.id != named.id && it.name == named.name }
+                    OutlinedTextField(work.name,{ editing = work.copy(name = it.take(48)) },
+                        Modifier.fillMaxWidth(),label = { Text("方案名称") },singleLine = true)
+                    if (conflict) Text("名称已存在")
+                    Row {
+                        Button({
+                            store.update(state.copy(plans = state.plans.replacePlan(named)))
+                            draft = named
+                            leave()
+                        },enabled = named.name.isNotBlank() && !conflict && named.problem() == null) { Text("保存修改") }
+                        TextButton(::leave) { Text("取消") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("正计时","倒计时").forEachIndexed { i, label ->
+                            FilterChip(work.down == (i == 1),{ editing = work.copy(down = i == 1) },{ Text(label) })
+                        }
+                    }
+                    Stages(work,{ editing = it },selected,{ selected = it })
                 }
             }
             "音频来源" -> Panel(panel,{ panel = "声音" }) {
