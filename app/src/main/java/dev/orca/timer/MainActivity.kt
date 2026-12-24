@@ -15,6 +15,10 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -71,11 +75,12 @@ class MainActivity : ComponentActivity() {
             }.onFailure { message("无法长期读取此文件，请选择本机音频") }
         }
         var panel by rememberSaveable { mutableStateOf("") }
+        var newName by rememberSaveable { mutableStateOf("") }
         var original by rememberSaveable { mutableStateOf("") }
         var selected by rememberSaveable { mutableIntStateOf(0) }
         fun start(plan: Plan) {
             draft = plan
-            change(plan.start(elapsedRealtime()))
+            change(plan.copy(name = plan.name.trim()).start(elapsedRealtime()))
             panel = ""
         }
         Column(Modifier.systemBarsPadding().verticalScroll(rememberScrollState())
@@ -126,7 +131,7 @@ class MainActivity : ComponentActivity() {
                         Button({
                             val date = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date())
                             val mode = if (t.down) "倒计时" else "正计时"
-                            val row = "$date  $mode  " + clock(t.accumulated) +
+                            val row = "$date  $mode  " + t.plan.name.takeIf { it.isNotBlank() }?.let { "[$it] " }.orEmpty() + " " + clock(t.accumulated) +
                                 if (t.target > 0) " / " + clock(t.target) else ""
                             store.update(state.copy(timer = t.cancel(), rows = state.rows.saveRecord(row)))
                         }, enabled = state.rows.size < 20) { Text("保存记录") }
@@ -145,9 +150,32 @@ class MainActivity : ComponentActivity() {
             }
         }
         fun close() { panel = "" }
+        if (t.phase == Phase.FINISHED && !t.prompted) {
+            fun answer(save: Boolean) {
+                change(t.copy(prompted = true))
+                newName = ""
+                panel = if (save) "另存方案" else ""
+            }
+            AlertDialog(onDismissRequest = { answer(false) },title = { Text("保存本次计时方案？") },
+                confirmButton = { TextButton({ answer(true) }) { Text("保存") } },
+                dismissButton = { TextButton({ answer(false) }) { Text("不用") } })
+        }
+        if (panel == "另存方案" && t.phase == Phase.FINISHED) Panel(panel,::close) {
+            val name = newName.trim()
+            val duplicate = state.plans.any { it.name == name }
+            OutlinedTextField(newName,{ newName = it.take(48) },label = { Text("方案名称") },singleLine = true)
+            if (duplicate) Text("名称已存在")
+            Button({
+                val saved = t.plan.copy(name = name)
+                store.update(state.copy(timer = t.copy(plan = saved),plans = state.plans + saved))
+                draft = saved
+                original = name
+                close()
+            },enabled = name.isNotEmpty() && !duplicate) { Text("保存方案") }
+        }
         when (panel) {
-            "time" -> TimeEditor("段时长",draft.steps.first().length,::close) {
-                draft = draft.copy(steps = listOf(draft.steps.first().copy(length = it)) + draft.steps.drop(1))
+            "time" -> TimeEditor("段时长",draft.steps.first().length,::close, required = draft.finite) {
+                draft = draft.copy(steps = listOf(draft.steps.first().copy(length = it).normalized(draft.down)) + draft.steps.drop(1))
             }
             "分段" -> Panel(panel,::close) {
                 Stages(draft,{ draft = it },selected,{ selected = it })
@@ -283,7 +311,7 @@ private fun Panel(title: String, close: () -> Unit, content: @Composable ColumnS
 private fun Stages(plan: Plan, edit: (Plan) -> Unit, selected: Int, select: (Int) -> Unit) {
     val index = selected.coerceIn(plan.steps.indices)
     val step = plan.steps[index]
-    fun replace(value: Step) = edit(plan.copy(steps = plan.steps.toMutableList().apply { set(index,value) }))
+    fun replace(value: Step) = edit(plan.copy(steps = plan.steps.toMutableList().apply { set(index,value.normalized(plan.down)) }))
     val scroll = rememberScrollState()
     val stride = with(LocalDensity.current) { 94.dp.roundToPx() }
     LaunchedEffect(index) { scroll.scrollTo((index - 1).coerceAtLeast(0) * stride) }
@@ -297,11 +325,30 @@ private fun Stages(plan: Plan, edit: (Plan) -> Unit, selected: Int, select: (Int
     TextButton({ time("段时长") }) { Text("段时长    " + clock(step.length)) }
     if (index < plan.steps.lastIndex)
         TextButton({ time("段后等待") }) { Text("段后等待    " + clock(step.gap)) }
+    if (step.gap >= 3000) {
+        val assets = androidx.compose.ui.platform.LocalContext.current.assets
+        val files = remember { assets.list("").orEmpty().toSet() }
+        val beep = "beep.wav" in files
+        val speech = (1..10).all { "count_$it.wav" in files }
+        Text("等待倒数")
+        if (!beep && !speech) Text("滴声和中文读秒暂不可用",style = MaterialTheme.typography.bodySmall)
+        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            step.choices().forEach { seconds ->
+                FilterChip(step.countdown == seconds,{ replace(step.copy(countdown = seconds, voice = speech && (!beep || step.voice))) },
+                    { Text(if (seconds == 0) "关闭" else "$seconds 秒") }, enabled = seconds == 0 || beep || speech)
+            }
+        }
+        if (step.countdown > 0) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("滴声","中文读秒").forEachIndexed { i, label ->
+                FilterChip(step.voice == (i == 1),{ replace(step.copy(voice = i == 1)) },{ Text(label) },enabled = if (i == 1) speech else beep)
+            }
+        }
+    }
     var expanded by remember { mutableStateOf(false) }
     Box {
         OutlinedButton({ expanded = true }) { Text("提醒 · " + step.rule.label + " ▾") }
         DropdownMenu(expanded,{ expanded = false }) {
-            Rule.entries.forEach { rule ->
+            step.rules().forEach { rule ->
                 DropdownMenuItem({ Text(rule.label) },{
                     replace(step.copy(rule = rule))
                     expanded = false
@@ -321,7 +368,8 @@ private fun Stages(plan: Plan, edit: (Plan) -> Unit, selected: Int, select: (Int
             "段后等待" -> step.gap
             else -> trigger
         }
-        TimeEditor(field,value,{ field = "" }) {
+        val limit = if (field.endsWith("提醒") && (plan.down || step.length > 0)) step.length else 359999000L
+        TimeEditor(field,value,{ field = "" },limit,field == "段时长" && plan.finite) {
             replace(when (field) {
                 "段时长" -> step.copy(length = it)
                 "段后等待" -> step.copy(gap = it)
@@ -337,7 +385,7 @@ private fun Stages(plan: Plan, edit: (Plan) -> Unit, selected: Int, select: (Int
         TextButton({
             val list = plan.steps.toMutableList()
             list.removeAt(index)
-            list[list.lastIndex] = list.last().copy(gap = 0)
+            list[list.lastIndex] = list.last().copy(gap = 0,countdown = 0)
             select(index.coerceAtMost(list.lastIndex))
             edit(plan.copy(steps = list))
         },enabled = plan.steps.size > 1) { Text("删除本段") }
@@ -346,29 +394,40 @@ private fun Stages(plan: Plan, edit: (Plan) -> Unit, selected: Int, select: (Int
 }
 
 @Composable
-private fun TimeEditor(title: String, value: Long, close: () -> Unit, save: (Long) -> Unit) {
-    var unit by rememberSaveable { mutableIntStateOf(2) }
+private fun TimeEditor(title: String, value: Long, close: () -> Unit, limit: Long = 359999000L,
+                       required: Boolean = false, save: (Long) -> Unit) {
     var fields by rememberSaveable { mutableStateOf<List<String>>(listOf(value/3600000,value/60000%60,value/1000%60)
         .map { if (it == 0L) "" else it.toString() }) }
-    val units = listOf("时","分","秒")
+    fun total(list: List<String>): Long {
+        val n = list.map { it.toIntOrNull() ?: 0 }
+        return duration(n[0],n[1],n[2])
+    }
+    var warning by remember { mutableStateOf("") }
     Panel(title,close) {
-        Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceEvenly) {
-            fields.forEachIndexed { i, v ->
-                FilterChip(unit == i,{ unit = i },{ Text(v.padStart(2,'0') + units[i]) })
+        val focus = LocalFocusManager.current
+        val valid = warning.isEmpty() && total(fields) <= limit && (!required || total(fields) > 0)
+        fun commit() { if (valid) { save(total(fields)); close() } }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("时","分","秒").forEachIndexed { i, unit ->
+                OutlinedTextField(fields[i],{ input ->
+                    val max = if (i == 0) 99 else 59
+                    warning = ""
+                    if (input.length <= 2 && input.all { it in '0'..'9' } && (input.toIntOrNull() ?: 0) <= max) {
+                        val next = ArrayList(fields).apply { set(i,input) }
+                        if (total(next) <= limit) fields = next else warning = "不能超过 " + clock(limit)
+                    } else warning = "$unit 请输入 0–$max"
+                },Modifier.weight(1f),label = { Text(unit) },placeholder = { Text("00") },singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number,
+                        imeAction = if (i == 2) ImeAction.Done else ImeAction.Next),
+                    keyboardActions = KeyboardActions(onNext = { focus.moveFocus(FocusDirection.Next) },
+                        onDone = { commit() }))
             }
         }
-        val limit = if (unit == 0) 99 else 59
-        key(unit) {
-            OutlinedTextField(fields[unit],{ input ->
-                if (input.length <= 2 && input.all { it in '0'..'9' } && (input.toIntOrNull() ?: 0) <= limit)
-                    fields = ArrayList(fields).apply { set(unit,input) }
-            },Modifier.fillMaxWidth(),singleLine = true,label = { Text(units[unit] + " · 0–$limit") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+        if (warning.isNotEmpty()) Text(warning,color = MaterialTheme.colorScheme.error)
+        else if (!valid) Text("段时长必须大于零")
+        Row {
+            TextButton({ fields = listOf("","",""); warning = "" }) { Text("清空") }
+            Button({ commit() },Modifier.weight(1f),enabled = valid) { Text("保存") }
         }
-        Button({
-            val values = fields.map { it.toIntOrNull() ?: 0 }
-            save(duration(values[0],values[1],values[2]))
-            close()
-        },Modifier.fillMaxWidth()) { Text("保存") }
     }
 }

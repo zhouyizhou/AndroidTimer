@@ -19,7 +19,14 @@ enum class Rule(val label: String, val period: Long = 0) {
 }
 
 data class Step(val length: Long = 0, val gap: Long = 0, val rule: Rule = Rule.ONCE,
-                val threshold: Long? = null) {
+                val threshold: Long? = null, val countdown: Int = 0, val voice: Boolean = false) {
+    fun rules() = Rule.entries.filter { it.period <= 1000 || it.period <= length }
+    fun choices() = listOf(0,3,5,10).filter { it * 1000L <= gap }
+    fun normalized(down: Boolean) = copy(
+        threshold = if (down || length > 0) threshold?.coerceIn(0,length) else threshold,
+        rule = if (rule in rules()) rule else Rule.ONCE,
+        countdown = countdown.takeIf { it in choices() } ?: 0
+    )
     fun trigger(down: Boolean) = threshold?.let { if (down) length - it else it } ?: length
 }
 
@@ -29,6 +36,7 @@ data class Plan(val name: String = "", val down: Boolean = false, val steps: Lis
     fun problem(): String? {
         if (steps.size !in 1..20 || steps.last().gap != 0L) return "段数或末段等待无效"
         steps.forEachIndexed { i, s ->
+            if (s.rule !in s.rules() || s.countdown !in s.choices()) return "提醒间隔超过时长"
             if (s.length !in 0..359999000L || s.gap !in 0..359999000L || finite && s.length == 0L)
                 return "第 ${i+1} 段需要有效时长"
             if (s.rule != Rule.OFF && s.threshold != null &&
@@ -54,7 +62,8 @@ data class Timer(
     val anchor: Long = 0,
     val notified: Boolean = false,
     val plan: Plan = Plan(down = down, steps = listOf(Step(target))),
-    val handled: Long = if (notified) target else -1
+    val handled: Long = if (notified) target else -1,
+    val prompted: Boolean = false
 ) {
     fun start(goal: Long, now: Long): Timer {
         require(phase == Phase.IDLE)
@@ -96,6 +105,24 @@ data class Timer(
         return null
     }
 
+    fun nextCount(after: Long = handled): Long? {
+        var end = 0L
+        for (step in plan.steps) {
+            end += step.length + step.gap
+            if (step.countdown > 0 && after < end - 1000)
+                return maxOf(end - step.countdown * 1000L, (after / 1000 + 1) * 1000)
+        }
+        return null
+    }
+
+    fun countAt(now: Long): Int? {
+        if (phase != Phase.RUNNING) return null
+        val pos = position(now)
+        if (!pos.waiting) return null
+        val n = ((pos.value + 999) / 1000).toInt()
+        return n.takeIf { it in 1..plan.steps[pos.index].countdown && elapsed(now) / 1000 * 1000 > handled }
+    }
+
     fun currentAlert(now: Long): Alert? {
         val time = elapsed(now)
         val first = next() ?: return null
@@ -113,7 +140,7 @@ data class Timer(
     fun settle(now: Long): Timer {
         if (phase != Phase.RUNNING) return this
         val time = elapsed(now)
-        val mark = if (next()?.time?.let { it <= time } == true) time else handled
+        val mark = if (nextCount()?.let { it <= time } == true || next()?.time?.let { it <= time } == true) time else handled
         return when {
             due(now) && plan.finite -> copy(phase = Phase.FINISHED, accumulated = target, notified = true, handled = mark)
             due(now) && !notified -> copy(notified = true, handled = mark)

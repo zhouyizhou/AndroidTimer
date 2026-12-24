@@ -76,8 +76,35 @@ class TimerTest {
         assertEquals(Alert(0,10000),Plan(steps=listOf(step)).start(0).next())
         assertNull(Plan(steps=listOf(step.copy(rule=Rule.OFF))).start(0).next())
         for (rule in listOf(Rule.MINUTE, Rule.HOUR)) {
-            val unlimited = Plan(steps=listOf(Step(rule=rule,threshold=0))).start(0)
+            val unlimited = Plan(steps=listOf(Step(length=rule.period,rule=rule,threshold=0))).start(0)
             assertEquals(Alert(0,rule.period),unlimited.settle(0).next())
         }
+    }
+
+    @Test fun constrainedRules() {
+        assertFalse(Rule.MINUTE in Step(59000).rules())
+        assertTrue(Rule.MINUTE in Step(60000).rules())
+        assertFalse(Rule.HOUR in Step(3599000).rules())
+        assertTrue(Rule.HOUR in Step(3600000).rules())
+        val s = Step(5000,4000,Rule.HOUR,9000,5).normalized(true)
+        assertEquals(Step(5000,4000,Rule.ONCE,5000),s)
+        assertEquals(listOf(0,3),s.choices())
+        assertEquals(listOf(0,3,5,10),Step(gap=10000).choices())
+    }
+
+    @Test fun countdownPulse() {
+        val t = Plan("session",true,listOf(Step(2000,5000,countdown=3),Step(2000))).start(100)
+        assertEquals(4000L,t.nextCount())
+        assertNull(t.countAt(4099))
+        assertEquals(3,t.countAt(4100))
+        val paused = t.pause(4321)
+        assertNull(paused.countAt(6000))
+        val resumed = paused.resume(10000)
+        assertNull(resumed.countAt(10001))
+        assertEquals(2,resumed.countAt(10779))
+        assertEquals(1,resumed.countAt(11800))
+        assertNull(resumed.countAt(12779))
+        assertNull(resumed.cancel().countAt(11800))
+        assertEquals("session",t.settle(99999).plan.name)
     }
 }

@@ -27,6 +27,7 @@ data class State(
 private fun Plan.json() = JSONObject().put("name",name).put("down",down)
     .put("steps", JSONArray(steps.map {
         JSONObject().put("length",it.length).put("gap",it.gap)
+            .put("countdown",it.countdown).put("voice",it.voice)
             .put("rule",it.rule.name).put("threshold",it.threshold)
     }))
 
@@ -36,7 +37,8 @@ private fun JSONObject.plan() = runCatching {
     Plan(getString("name"),getBoolean("down"), List(list.length()) { i ->
         val s = list.getJSONObject(i)
         Step(s.getLong("length"),s.optLong("gap"),Rule.valueOf(s.getString("rule")),
-            if (s.isNull("threshold")) null else s.getLong("threshold"))
+            if (s.isNull("threshold")) null else s.getLong("threshold"),s.optInt("countdown"),
+            s.optBoolean("voice")).normalized(getBoolean("down"))
     }).also { require(it.problem() == null) }
 }.getOrNull()
 
@@ -69,7 +71,7 @@ class Store(private val ctx: Application) {
             Phase.valueOf(j.optString("phase","IDLE")), j.optLong("elapsed"),
             j.optLong("anchor"),j.optBoolean("notified"))
         val t = j.optJSONObject("plan")?.plan()?.let {
-            legacy.copy(plan = it, handled = j.optLong("handled",-1))
+            legacy.copy(plan = it, handled = j.optLong("handled",-1), prompted = j.optBoolean("prompted",legacy.phase == Phase.FINISHED))
         } ?: legacy
         val plans = j.optJSONArray("plans") ?: JSONArray()
         val rows = j.getJSONArray("rows")
@@ -86,7 +88,7 @@ class Store(private val ctx: Application) {
             .put("notified",t.notified).put("alert",next.alert).put("audio",next.audio)
             .put("channel",next.channel).put("name",next.name).put("rows",JSONArray(next.rows))
             .put("plans",JSONArray(next.plans.map { it.json() }))
-            .put("plan",t.plan.json()).put("handled",t.handled)
+            .put("prompted",t.prompted).put("plan",t.plan.json()).put("handled",t.handled)
         try {
             val stream = file.startWrite()
             try {
@@ -105,12 +107,42 @@ class Store(private val ctx: Application) {
         schedule()
     }
 
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val pulse = Runnable { tick(elapsedRealtime()) }
+    private var player: android.media.MediaPlayer? = null
+
+    private fun count(t: Timer, now: Long, number: Int) {
+        val step = t.plan.steps[t.position(now).index]
+        val name = if (step.voice) "count_$number" else "beep"
+        val media = android.media.MediaPlayer()
+        player?.release()
+        player = media
+        runCatching {
+            media.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build())
+            ctx.assets.openFd("$name.wav").use { media.setDataSource(it.fileDescriptor,it.startOffset,it.length) }
+            media.setOnPreparedListener {
+                val current = state.timer
+                val at = elapsedRealtime()
+                if (player === it && current.phase == Phase.RUNNING && current.anchor == t.anchor &&
+                    current.elapsed(at) / 1000 == t.elapsed(now) / 1000) it.start()
+            }
+            media.setOnCompletionListener { if (player === it) { player = null; it.release() } }
+            media.prepareAsync()
+        }.onFailure { media.release(); player = null; warning = "倒数声音不可用" }
+    }
+
     fun schedule() {
+        handler.removeCallbacks(pulse)
+        if (!state.alert || state.timer.phase != Phase.RUNNING) {
+            player?.release()
+            player = null
+        }
         alarms.cancel(pending)
         val t = state.timer
         if (!state.alert || t.phase != Phase.RUNNING) return
-        val offset = t.next()?.time ?: return
+        val offset = listOfNotNull(t.next()?.time,t.nextCount()).minOrNull() ?: return
         val at = t.anchor + offset - t.accumulated
+        if (t.nextCount() != null) handler.postDelayed(pulse,(at - elapsedRealtime()).coerceAtLeast(1))
         if (exact()) {
             try {
                 alarms.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pending)
@@ -126,6 +158,7 @@ class Store(private val ctx: Application) {
         val settled = t.settle(now)
         if (settled === t) return
         update(state.copy(timer = settled))
+        if (state.timer == settled && state.alert) t.countAt(now)?.let { count(t,now,it); return }
         if (state.timer != settled || !state.alert || !allowed() || settled.handled == t.handled) return
         val event = t.currentAlert(now) ?: return
         runCatching {
