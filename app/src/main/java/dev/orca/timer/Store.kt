@@ -1,0 +1,136 @@
+package dev.orca.timer
+
+import android.app.*
+import android.content.*
+import android.media.AudioAttributes
+import android.net.Uri
+import android.os.Build
+import android.os.SystemClock.elapsedRealtime
+import android.provider.Settings
+import android.util.AtomicFile
+import androidx.compose.runtime.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+
+data class State(
+    val timer: Timer,
+    val alert: Boolean,
+    val audio: String,
+    val name: String,
+    val rows: List<String>,
+    val channel: String = "system"
+)
+
+class TimerApp : Application() {
+    val store by lazy { Store(this) }
+}
+
+class Store(private val ctx: Application) {
+    companion object {
+        fun get(context: Context) = (context.applicationContext as TimerApp).store
+    }
+    private val file = AtomicFile(File(ctx.filesDir, "timer.json"))
+    private val boot get() = Settings.Global.getInt(ctx.contentResolver, Settings.Global.BOOT_COUNT, -1)
+    private val alarms = ctx.getSystemService(AlarmManager::class.java)
+    private val notifications = ctx.getSystemService(NotificationManager::class.java)
+    private val pending = PendingIntent.getBroadcast(ctx, 0, Intent(ctx, Reminder::class.java), PendingIntent.FLAG_IMMUTABLE)
+    var state by mutableStateOf(read())
+        private set
+    var warning by mutableStateOf("")
+        private set
+    fun exact() = Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()
+    fun allowed() = notifications.areNotificationsEnabled() &&
+        notifications.getNotificationChannel(state.channel)?.importance != NotificationManager.IMPORTANCE_NONE
+
+    private fun read(): State {
+        val j = runCatching { JSONObject(String(file.readFully(), Charsets.UTF_8)) }
+            .getOrElse { JSONObject(ctx.assets.open("defaults.json").bufferedReader().use { it.readText() }) }
+        val t = Timer(j.getBoolean("down"), j.optLong("target"),
+            Phase.valueOf(j.optString("phase","IDLE")), j.optLong("elapsed"),
+            j.optLong("anchor"),j.optBoolean("notified"))
+        val rows = j.getJSONArray("rows")
+        return State(if (j.optInt("boot") == boot || t.phase != Phase.RUNNING) t else t.cancel(),
+            j.getBoolean("alert"), j.getString("audio"), j.getString("name"),
+            List(rows.length()) { rows.getString(it) }, j.optString("channel","system"))
+    }
+
+    fun update(next: State) {
+        val t = next.timer
+        val data = JSONObject().put("boot", boot).put("down", t.down).put("target", t.target)
+            .put("phase", t.phase.name).put("elapsed", t.accumulated).put("anchor",t.anchor)
+            .put("notified",t.notified).put("alert",next.alert).put("audio",next.audio)
+            .put("channel",next.channel).put("name",next.name).put("rows",JSONArray(next.rows))
+        try {
+            val stream = file.startWrite()
+            try {
+                stream.write(data.toString().toByteArray())
+                file.finishWrite(stream)
+            } catch (e: Exception) {
+                file.failWrite(stream)
+                throw e
+            }
+        } catch (e: Exception) {
+            warning = "保存失败，请检查存储空间"
+            return
+        }
+        state = next
+        warning = ""
+        schedule()
+    }
+
+    fun schedule() {
+        alarms.cancel(pending)
+        val t = state.timer
+        if (!state.alert || t.phase != Phase.RUNNING || t.target == 0L || t.notified) return
+        val at = t.anchor + t.target - t.accumulated
+        if (exact()) {
+            try {
+                alarms.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pending)
+                return
+            } catch (_: SecurityException) { /* 权限可能刚被撤销 */ }
+        }
+        alarms.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pending)
+    }
+
+    fun tick(now: Long) {
+        val t = state.timer
+        if (!t.due(now) || t.notified) return
+        update(state.copy(timer = t.settle(now)))
+        if (!state.timer.notified || !state.alert || !allowed()) return
+        runCatching {
+            val uri = if (state.audio.isBlank()) Settings.System.DEFAULT_NOTIFICATION_URI
+                else Uri.parse(state.audio)
+            val channel = NotificationChannel(state.channel, "计时提醒 · " + state.name.ifBlank { "系统默认" },
+                NotificationManager.IMPORTANCE_HIGH)
+            channel.setSound(uri, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build())
+            notifications.createNotificationChannel(channel)
+            val open = PendingIntent.getActivity(ctx,0,Intent(ctx,MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_IMMUTABLE)
+            notifications.notify(1, Notification.Builder(ctx,state.channel)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setContentTitle(if (t.down) "倒计时结束" else "已达到正计时目标")
+                .setContentText(clock(t.target)).setContentIntent(open).setAutoCancel(true).build())
+        }.onFailure { warning = "提醒失败，请检查通知设置和音频访问权限" }
+    }
+
+    fun sound(uri: Uri?, name: String) {
+        val old = state
+        if (uri?.toString().orEmpty() == old.audio) return
+        uri?.let { ctx.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        update(old.copy(audio = uri?.toString().orEmpty(), name = name,
+            channel = if (uri == null) "system" else UUID.randomUUID().toString()))
+        if (old.audio.isNotEmpty() && old.audio != state.audio) {
+            notifications.deleteNotificationChannel(old.channel)
+            runCatching { ctx.contentResolver.releasePersistableUriPermission(Uri.parse(old.audio),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        }
+    }
+}
+
+class Reminder : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        Store.get(context).tick(elapsedRealtime())
+    }
+}
