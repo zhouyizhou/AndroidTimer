@@ -24,8 +24,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.*
-import kotlinx.coroutines.delay
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import java.text.SimpleDateFormat
+import kotlinx.coroutines.launch
 import java.util.Date
 import java.util.Locale
 
@@ -56,13 +58,7 @@ class MainActivity : ComponentActivity() {
         val idle = t.phase == Phase.IDLE
         val running = t.phase == Phase.RUNNING
         val paused = t.phase == Phase.PAUSED
-        var now by remember { mutableLongStateOf(elapsedRealtime()) }
-        var hours by rememberSaveable { mutableStateOf("") }
-        var minutes by rememberSaveable { mutableStateOf("") }
-        var seconds by rememberSaveable { mutableStateOf("") }
-        val valid = (minutes.toIntOrNull() ?: 0) < 60 && (seconds.toIntOrNull() ?: 0) < 60
-        val goal = if (valid) duration(hours.toIntOrNull() ?: 0, minutes.toIntOrNull() ?: 0,
-            seconds.toIntOrNull() ?: 0) else 0L
+        var draft by store.draft
         fun change(timer: Timer) = store.update(store.state.copy(timer = timer))
         fun message(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
         val permission = rememberLauncherForActivityResult(RequestPermission()) { revision++ }
@@ -74,64 +70,27 @@ class MainActivity : ComponentActivity() {
                 store.sound(uri, name ?: "本机音频")
             }.onFailure { message("无法长期读取此文件，请选择本机音频") }
         }
-        LaunchedEffect(t, version) {
-            do {
-                now = elapsedRealtime()
-                store.tick(now)
-                delay(150)
-            } while (running && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))
-        }
-        Column(Modifier.systemBarsPadding().imePadding().verticalScroll(rememberScrollState())
-            .padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        val scroll = rememberScrollState()
+        LaunchedEffect(idle) { scroll.scrollTo(0) }
+        Column(Modifier.systemBarsPadding().imePadding().verticalScroll(scroll)
+            .padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("时刻计时", style = MaterialTheme.typography.headlineMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                listOf("正计时","倒计时").forEachIndexed { i, label ->
-                    FilterChip(selected = t.down == (i == 1), enabled = idle, onClick = {
-                        change(Timer(i == 1))
-                    }, label = { Text(label) })
-                }
-            }
-            Surface(color = Color(0xFF123932), shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(vertical = 26.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(when (t.phase) {
-                        Phase.IDLE -> "准备就绪"
-                        Phase.RUNNING -> if (t.notified) "已达目标 · 继续计时" else "计时中"
-                        Phase.PAUSED -> "已暂停"
-                        Phase.STOPPED -> "已停止"
-                        Phase.FINISHED -> "倒计时结束"
-                    }, color = Color(0xFF9DE7CC))
-                    Text(clock(if (idle && t.down) goal else t.display(now)),
-                        fontSize = 44.sp, fontFamily = FontFamily.Monospace, color = Color.White)
-                    if (!idle && t.target > 0) Text("目标  " + clock(t.target), color = Color.White)
-                }
-            }
             if (idle) {
-                Text(if (t.down) "倒计时时长" else "目标时间 · 全部留空或填零可不限时")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(hours, minutes, seconds).forEachIndexed { i, value ->
-                        OutlinedTextField(value, { input ->
-                            if (input.length <= 2 && input.all { it in '0'..'9' }) when (i) {
-                                0 -> hours = input
-                                1 -> minutes = input
-                                else -> seconds = input
-                            }
-                        }, Modifier.weight(1f), singleLine = true, placeholder = { Text("00") },
-                            label = { Text(listOf("时","分","秒")[i]) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-                    }
-                }
-                if (!valid) Text("分、秒请输入 0–59", color = MaterialTheme.colorScheme.error)
-                Button({
-                    now = elapsedRealtime()
-                    change(t.start(goal,now))
-                }, Modifier.fillMaxWidth(), enabled = valid && (!t.down || goal > 0)) { Text("开始") }
+                Editor(scroll, draft, { draft = it }, state.plans, { store.update(state.copy(plans = it)) },
+                    { draft = it; change(it.start(elapsedRealtime())) })
             } else {
+                Display(t, version)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (running || paused) {
-                        Button({ change(if (paused) t.resume(elapsedRealtime()) else t.pause(elapsedRealtime())) }) {
+                        Button({
+                            val at = elapsedRealtime()
+                            store.tick(at)
+                            val current = store.state.timer
+                            change(if (paused) current.resume(at) else current.pause(at))
+                        }) {
                             Text(if (paused) "继续" else "暂停")
                         }
-                        OutlinedButton({ change(t.stop(elapsedRealtime())) }) { Text("停止") }
+                        OutlinedButton({ val at = elapsedRealtime(); store.tick(at); change(store.state.timer.stop(at)) }) { Text("停止") }
                     } else {
                         Button({
                             val date = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date())
@@ -147,7 +106,7 @@ class MainActivity : ComponentActivity() {
             if (store.warning.isNotEmpty()) Text(store.warning, color = MaterialTheme.colorScheme.error)
             HorizontalDivider()
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("到时提醒", Modifier.weight(1f))
+                Text("声音提醒总开关", Modifier.weight(1f))
                 Switch(state.alert, { store.update(state.copy(alert = it)) })
             }
             if (state.alert) {
@@ -180,6 +139,150 @@ class MainActivity : ComponentActivity() {
                     Text(row, Modifier.weight(1f),fontSize = 14.sp)
                     TextButton({ store.update(state.copy(rows = state.rows.filterIndexed { i,_ -> i != index })) }) {
                         Text("删除")
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun Display(t: Timer, version: Int) {
+        var now by remember(t,version) { mutableLongStateOf(elapsedRealtime()) }
+        LaunchedEffect(t,version) {
+            while (t.phase == Phase.RUNNING && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                withFrameNanos { now = elapsedRealtime() }
+                store.tick(now)
+            }
+        }
+        val p = t.position(now)
+        val status = when (t.phase) {
+            Phase.PAUSED -> "已暂停"
+            Phase.STOPPED -> "已停止"
+            Phase.FINISHED -> "已完成"
+            else -> if (t.notified) "已达目标 · 继续计时" else "进行中"
+        }
+        Surface(color = Color(0xFF123932), shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(vertical = 26.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                val mode = if (p.waiting) "等待剩余" else if (t.down) "倒计时" else "正计时"
+                Text("第 ${p.index+1} / ${t.plan.steps.size} 段 · $mode · $status", color = Color(0xFF9DE7CC))
+                Text(precise(p.value), fontSize = 34.sp, fontFamily = FontFamily.Monospace, color = Color.White)
+                if (t.target > 0) Text("总时长（含等待） " + clock(t.target), color = Color.White)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Editor(scroll: ScrollState, plan: Plan, edit: (Plan) -> Unit, plans: List<Plan>,
+                   save: (List<Plan>) -> Unit, start: (Plan) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var original by rememberSaveable { mutableStateOf(plans.find { it.name == plan.name }?.name.orEmpty()) }
+    var selected by rememberSaveable { mutableIntStateOf(0) }
+    val index = selected.coerceIn(plan.steps.indices)
+    val step = plan.steps[index]
+    fun replace(value: Step) = edit(plan.copy(steps = plan.steps.toMutableList().apply { set(index,value) }))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("正计时","倒计时").forEachIndexed { i, label ->
+            FilterChip(plan.down == (i == 1), { edit(plan.copy(down = i == 1)) }, { Text(label) })
+        }
+        TextButton({ original = ""; edit(Plan(down = plan.down)); selected = 0 }) { Text("新建") }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("第 ${index+1} / ${plan.steps.size} 段",Modifier.weight(1f))
+        TextButton({ selected = index-1 },enabled = index > 0) { Text("上一段") }
+        TextButton({ selected = index+1 },enabled = index < plan.steps.lastIndex) { Text("下一段") }
+    }
+    key(index,plan.down) {
+        TimeField("段时长",step.length) { replace(step.copy(length = it)) }
+        if (!plan.finite) Text("零为不限时，单段到达目标后继续走时。")
+        if (index < plan.steps.lastIndex)
+            TimeField("段后等待",step.gap) { replace(step.copy(gap = it)) }
+        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Rule.entries.forEach { rule ->
+                FilterChip(step.rule == rule, { replace(step.copy(rule = rule)) }, { Text(rule.label) })
+            }
+        }
+        if (step.rule != Rule.OFF) {
+            TimeField(if (plan.down) "剩余提醒" else "已用提醒",
+                step.threshold ?: if (plan.down) 0 else step.length) { replace(step.copy(threshold = it)) }
+            if (step.threshold != null) TextButton({ replace(step.copy(threshold = null)) }) { Text("恢复到时提醒") }
+            else if (!plan.finite && step.length == 0L) Text("不限时请指定已用提醒时间，否则不提醒。")
+        }
+    }
+    Row {
+        OutlinedButton({
+            selected = plan.steps.size
+            edit(plan.copy(steps = plan.steps + Step()))
+        },enabled = plan.steps.size < 20) { Text("添加段") }
+        TextButton({
+            val list = plan.steps.toMutableList()
+            list.removeAt(index)
+            list[list.lastIndex] = list.last().copy(gap = 0)
+            selected = index.coerceAtMost(list.lastIndex)
+            edit(plan.copy(steps = list))
+        },enabled = plan.steps.size > 1) { Text("删除本段") }
+    }
+    val error = plan.problem()
+    if (error != null) Text(error,color = MaterialTheme.colorScheme.error)
+    Button({ start(plan) },Modifier.fillMaxWidth(),enabled = error == null) { Text("开始 · " + clock(plan.total)) }
+    HorizontalDivider()
+
+    val named = plan.copy(name = plan.name.trim())
+    val existing = plans.indexOfFirst { it.name == original }
+    val conflict = plans.any { it.name == named.name && it.name != original }
+    OutlinedTextField(plan.name,{ edit(plan.copy(name = it.take(48))) },Modifier.fillMaxWidth(),
+        label = { Text("方案名称") },singleLine = true)
+    if (conflict) Text("名称已存在，请从列表修改或换名")
+    OutlinedButton({
+        save(if (existing < 0) plans + named else plans.toMutableList().apply { set(existing,named) })
+        original = named.name
+    },enabled = !conflict && named.name.isNotEmpty() && error == null) {
+        Text(if (existing < 0) "保存方案" else "更新方案 · $original")
+    }
+    plans.forEach { item ->
+        Text(item.name + " · " + (if (item.down) "倒计时" else "正计时") + " · ${item.steps.size} 段 · " + clock(item.total))
+        Row {
+            TextButton({ start(item) }) { Text("执行") }
+            TextButton({ original = item.name; selected = 0; edit(item); scope.launch { scroll.scrollTo(0) } }) { Text("修改") }
+            TextButton({
+                save(plans - item)
+                if (original == item.name) original = ""
+            }) { Text("删除方案") }
+        }
+    }
+}
+
+@Composable
+private fun TimeField(title: String, value: Long, save: (Long) -> Unit) {
+    var page by rememberSaveable { mutableIntStateOf(-1) }
+    val units = listOf("时","分","秒")
+    val fields = listOf(value/3600000,value/60000%60,value/1000%60)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(title,Modifier.weight(1f))
+        units.forEachIndexed { i, unit ->
+            TextButton({ page = i }) { Text(fields[i].toString().padStart(2,'0') + unit) }
+        }
+    }
+    if (page >= 0) {
+        val i = page
+        val max = if (i == 0) 99 else 59
+        var input by rememberSaveable(i) { mutableStateOf("") }
+        val number = input.toIntOrNull() ?: 0
+        Dialog(onDismissRequest = { page = -1 }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(Modifier.fillMaxSize()) {
+                Column(Modifier.systemBarsPadding().imePadding().verticalScroll(rememberScrollState())
+                    .padding(24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                    Text("$title · 设置" + units[i], style = MaterialTheme.typography.headlineMedium)
+                    Text(clock(value), fontSize = 28.sp, fontFamily = FontFamily.Monospace)
+                    OutlinedTextField(input,{ if (it.length <= 2 && it.all { c -> c in '0'..'9' }) input = it },
+                        label = { Text("0–$max · 当前 ${fields[i]}") },singleLine = true,
+                        isError = number > max,keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                            Row {
+                        TextButton({
+                            save(value + (number - fields[i]) * listOf(3600000,60000,1000)[i])
+                            page = -1
+                        },enabled = input.isNotEmpty() && number <= max) { Text("确定") }
+                        TextButton({ page = -1 }) { Text("取消") }
                     }
                 }
             }

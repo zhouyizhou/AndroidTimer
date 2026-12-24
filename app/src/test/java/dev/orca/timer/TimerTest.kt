@@ -21,7 +21,7 @@ class TimerTest {
     @Test fun countdown() {
         assertTrue(runCatching { Timer(true).start(0,0) }.isFailure)
         val t = Timer(true).start(2000,100)
-        assertEquals("00:00:01", clock(t.display(2099)))
+        assertEquals("00:00:00.001", precise(t.display(2099)))
         val end = t.settle(90000)
         assertEquals(Phase.FINISHED, end.phase)
         assertEquals(2000L, end.elapsed(90000))
@@ -37,5 +37,47 @@ class TimerTest {
         val full = (1..20).fold(emptyList<String>()) { rows, i -> rows.saveRecord("$i") }
         assertTrue(runCatching { full.saveRecord("21") }.isFailure)
         assertEquals("21",full.drop(1).saveRecord("21").first())
+    }
+
+    @Test fun boundariesAndSleep() {
+        val plan = Plan("run",true,listOf(Step(2000,3000),Step(1000),Step(4000)))
+        val t = plan.start(100)
+        assertEquals(Position(0,true,3000),t.position(2100))
+        assertEquals(Position(1,false,1000),t.position(5100))
+        assertEquals(Position(2,false,4000),t.position(6100))
+        val paused = t.pause(2600)
+        assertEquals(Position(0,true,2500),paused.position(90000))
+        assertEquals(Position(1,false,1000),paused.resume(90000).position(92500))
+        assertEquals(Phase.STOPPED,paused.stop(90000).phase)
+        assertEquals(Phase.IDLE,paused.cancel().phase)
+        assertEquals(Phase.FINISHED,t.settle(90000).phase)
+        assertEquals(4000L,plan.copy(down=false).start(0).settle(12000).display(12000))
+    }
+
+    @Test fun validate() {
+        assertNull(Plan(steps=List(20){ Step(1000) }).problem())
+        for (steps in listOf(emptyList(),List(21){ Step(1000) },listOf(Step(),Step(1000)),
+            listOf(Step(1000,1)),listOf(Step(1000,threshold=2000)),listOf(Step(1000,threshold=-1))))
+            assertNotNull(Plan(steps=steps).problem())
+    }
+
+    @Test fun reminders() {
+        val step = Step(12000,rule=Rule.SECOND,threshold=10000)
+        val t = Plan(down=true,steps=listOf(step,Step(5000,threshold=5000))).start(0)
+        assertEquals(Alert(0,2000),t.next())
+        assertEquals(Alert(0,9000),t.settle(8501).next())
+        assertEquals(Alert(0,8000),t.currentAlert(8501))
+        assertNull(t.settle(8501).currentAlert(8502))
+        assertEquals(Alert(0,12000),t.currentAlert(12010))
+        assertNull(t.settle(12010).currentAlert(12011))
+        val paused = t.pause(3000)
+        assertEquals(Alert(0,4000),paused.resume(99000).next())
+        assertNull(t.settle(12000).next())
+        assertEquals(Alert(0,10000),Plan(steps=listOf(step)).start(0).next())
+        assertNull(Plan(steps=listOf(step.copy(rule=Rule.OFF))).start(0).next())
+        for (rule in listOf(Rule.MINUTE, Rule.HOUR)) {
+            val unlimited = Plan(steps=listOf(Step(rule=rule,threshold=0))).start(0)
+            assertEquals(Alert(0,rule.period),unlimited.settle(0).next())
+        }
     }
 }

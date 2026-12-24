@@ -20,8 +20,25 @@ data class State(
     val audio: String,
     val name: String,
     val rows: List<String>,
-    val channel: String = "system"
+    val channel: String = "system",
+    val plans: List<Plan> = emptyList()
 )
+
+private fun Plan.json() = JSONObject().put("name",name).put("down",down)
+    .put("steps", JSONArray(steps.map {
+        JSONObject().put("length",it.length).put("gap",it.gap)
+            .put("rule",it.rule.name).put("threshold",it.threshold)
+    }))
+
+private fun JSONObject.plan() = runCatching {
+    val list = getJSONArray("steps")
+    require(list.length() in 1..20)
+    Plan(getString("name"),getBoolean("down"), List(list.length()) { i ->
+        val s = list.getJSONObject(i)
+        Step(s.getLong("length"),s.optLong("gap"),Rule.valueOf(s.getString("rule")),
+            if (s.isNull("threshold")) null else s.getLong("threshold"))
+    }).also { require(it.problem() == null) }
+}.getOrNull()
 
 class TimerApp : Application() {
     val store by lazy { Store(this) }
@@ -38,6 +55,7 @@ class Store(private val ctx: Application) {
     private val pending = PendingIntent.getBroadcast(ctx, 0, Intent(ctx, Reminder::class.java), PendingIntent.FLAG_IMMUTABLE)
     var state by mutableStateOf(read())
         private set
+    val draft = mutableStateOf(state.timer.plan)
     var warning by mutableStateOf("")
         private set
     fun exact() = Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()
@@ -47,13 +65,18 @@ class Store(private val ctx: Application) {
     private fun read(): State {
         val j = runCatching { JSONObject(String(file.readFully(), Charsets.UTF_8)) }
             .getOrElse { JSONObject(ctx.assets.open("defaults.json").bufferedReader().use { it.readText() }) }
-        val t = Timer(j.getBoolean("down"), j.optLong("target"),
+        val legacy = Timer(j.getBoolean("down"), j.optLong("target"),
             Phase.valueOf(j.optString("phase","IDLE")), j.optLong("elapsed"),
             j.optLong("anchor"),j.optBoolean("notified"))
+        val t = j.optJSONObject("plan")?.plan()?.let {
+            legacy.copy(plan = it, handled = j.optLong("handled",-1))
+        } ?: legacy
+        val plans = j.optJSONArray("plans") ?: JSONArray()
         val rows = j.getJSONArray("rows")
         return State(if (j.optInt("boot") == boot || t.phase != Phase.RUNNING) t else t.cancel(),
             j.getBoolean("alert"), j.getString("audio"), j.getString("name"),
-            List(rows.length()) { rows.getString(it) }, j.optString("channel","system"))
+            List(rows.length()) { rows.getString(it) }, j.optString("channel","system"),
+            (0 until plans.length()).mapNotNull { plans.optJSONObject(it)?.plan() })
     }
 
     fun update(next: State) {
@@ -62,6 +85,8 @@ class Store(private val ctx: Application) {
             .put("phase", t.phase.name).put("elapsed", t.accumulated).put("anchor",t.anchor)
             .put("notified",t.notified).put("alert",next.alert).put("audio",next.audio)
             .put("channel",next.channel).put("name",next.name).put("rows",JSONArray(next.rows))
+            .put("plans",JSONArray(next.plans.map { it.json() }))
+            .put("plan",t.plan.json()).put("handled",t.handled)
         try {
             val stream = file.startWrite()
             try {
@@ -83,8 +108,9 @@ class Store(private val ctx: Application) {
     fun schedule() {
         alarms.cancel(pending)
         val t = state.timer
-        if (!state.alert || t.phase != Phase.RUNNING || t.target == 0L || t.notified) return
-        val at = t.anchor + t.target - t.accumulated
+        if (!state.alert || t.phase != Phase.RUNNING) return
+        val offset = t.next()?.time ?: return
+        val at = t.anchor + offset - t.accumulated
         if (exact()) {
             try {
                 alarms.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pending)
@@ -96,9 +122,12 @@ class Store(private val ctx: Application) {
 
     fun tick(now: Long) {
         val t = state.timer
-        if (!t.due(now) || t.notified) return
-        update(state.copy(timer = t.settle(now)))
-        if (!state.timer.notified || !state.alert || !allowed()) return
+        if (t.phase != Phase.RUNNING) return
+        val settled = t.settle(now)
+        if (settled === t) return
+        update(state.copy(timer = settled))
+        if (state.timer != settled || !state.alert || !allowed() || settled.handled == t.handled) return
+        val event = t.currentAlert(now) ?: return
         runCatching {
             val uri = if (state.audio.isBlank()) Settings.System.DEFAULT_NOTIFICATION_URI
                 else Uri.parse(state.audio)
@@ -110,8 +139,8 @@ class Store(private val ctx: Application) {
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_IMMUTABLE)
             notifications.notify(1, Notification.Builder(ctx,state.channel)
                 .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                .setContentTitle(if (t.down) "倒计时结束" else "已达到正计时目标")
-                .setContentText(clock(t.target)).setContentIntent(open).setAutoCancel(true).build())
+                .setContentTitle("第 ${event.index+1} 段 · " + if (t.down) "倒计时提醒" else "正计时提醒")
+                .setContentText(clock(t.plan.steps[event.index].length)).setContentIntent(open).setAutoCancel(true).build())
         }.onFailure { warning = "提醒失败，请检查通知设置和音频访问权限" }
     }
 
