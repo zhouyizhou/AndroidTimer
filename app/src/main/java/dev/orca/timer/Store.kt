@@ -185,7 +185,7 @@ class Store(private val ctx: Application) {
         runCatching {
             val uri = if (state.audio.isBlank()) Settings.System.DEFAULT_NOTIFICATION_URI
                 else Uri.parse(state.audio)
-            val channel = NotificationChannel(state.channel, "计时提醒 · " + state.name.ifBlank { "系统默认" },
+            val channel = NotificationChannel(state.channel, ctx.getString(R.string.app_name) + " · " + state.name.ifBlank { "系统默认" },
                 NotificationManager.IMPORTANCE_HIGH)
             channel.setSound(uri, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build())
             notifications.createNotificationChannel(channel)
@@ -193,7 +193,7 @@ class Store(private val ctx: Application) {
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_IMMUTABLE)
             notifications.notify(1, Notification.Builder(ctx,state.channel)
                 .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                .setContentTitle("第 ${event.index+1} 段 · " + if (t.down) "倒计时提醒" else "正计时提醒")
+                .setContentTitle(ctx.getString(R.string.app_name) + " · 第 ${event.index+1} 段 · " + if (t.down) "倒计时提醒" else "正计时提醒")
                 .setContentText(clock(t.plan.steps[event.index].length)).setContentIntent(open).setAutoCancel(true).build())
         }.onFailure { warning = "提醒失败，请检查通知设置和音频访问权限" }
     }

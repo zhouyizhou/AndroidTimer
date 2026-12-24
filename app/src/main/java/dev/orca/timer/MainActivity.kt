@@ -87,7 +87,7 @@ class MainActivity : ComponentActivity() {
         Column(Modifier.systemBarsPadding().verticalScroll(rememberScrollState())
             .fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Spacer(Modifier.height(24.dp))
+            Text(getString(R.string.app_name), style = MaterialTheme.typography.titleLarge)
             if (idle) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     listOf("正计时","倒计时").forEachIndexed { i, label ->

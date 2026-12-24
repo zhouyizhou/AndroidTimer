@@ -1,6 +1,14 @@
-# 时刻计时 · AndroidTimer
+# 生活计时器
+
+在健身及考试时苦于手机自带的定时器不能分段计时和提醒，特做了这个小程序
 
 原生 Kotlin + Jetpack Compose，Android 8.0（API 26）以上。无需账号或网络，应用不申请联网、麦克风或整库读取权限。
+
+## 备注
+
+[下载生活计时器 2.4.1 APK](https://github.com/zhouyizhou/AndroidTimer/releases/download/v2.4.1/AndroidTimer-2.4.1-debug.apk)
+
+这是私有仓库，请先登录有访问权限的 GitHub 账号。使用同一签名的旧版本可直接覆盖安装，保留方案、历史和设置。
 
 ## PC 上运行
 
